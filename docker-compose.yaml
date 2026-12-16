@@ -1,0 +1,78 @@
+# Resumo: ambiente completo. Servidor Prefect e banco próprio, banco de
+# auditoria, workers Docker e serviço de deploy (perfil "deploy").
+name: calango-agro
+
+x-prefect-env: &prefect-env
+  PREFECT_API_URL: http://server:4200/api
+
+services:
+  prefect-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: prefect
+      POSTGRES_PASSWORD: ${PREFECT_DB_PASSWORD:?defina PREFECT_DB_PASSWORD no .env}
+      POSTGRES_DB: prefect
+    volumes:
+      - prefect-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prefect -d prefect"]
+      interval: 5s
+      retries: 10
+
+  pipeline-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: calango
+      POSTGRES_PASSWORD: ${PIPELINE_DB_PASSWORD:?defina PIPELINE_DB_PASSWORD no .env}
+      POSTGRES_DB: calango
+    volumes:
+      - pipeline-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U calango -d calango"]
+      interval: 5s
+      retries: 10
+
+  server:
+    image: prefecthq/prefect:3.7.6-python3.12
+    command: prefect server start --host 0.0.0.0
+    environment:
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://prefect:${PREFECT_DB_PASSWORD}@prefect-db:5432/prefect
+    ports:
+      - "127.0.0.1:4200:4200"
+    depends_on:
+      prefect-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  worker:
+    build: .
+    image: calango-agro-flows:latest
+    command: prefect worker start --pool calango-docker
+    environment: *prefect-env
+    volumes:
+      # Atenção: o acesso ao socket do Docker equivale a privilégio de root no host.
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      server:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+
+  deployer:
+    build: .
+    image: calango-agro-flows:latest
+    profiles: ["deploy"]
+    command: python deploy.py
+    environment: *prefect-env
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  prefect-db-data:
+  pipeline-db-data:

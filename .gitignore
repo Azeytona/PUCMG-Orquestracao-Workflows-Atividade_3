@@ -1,0 +1,8 @@
+.env
+*.sql
+runs_*.csv
+exportar_runs.py
+__pycache__/
+*.pyc
+.venv/
+*.log
